@@ -4,7 +4,10 @@ services:
   telegram-bot:
     build: .
     container_name: stockexamplebot_container
+    init: true
     restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
     env_file:
       - .env
     volumes:

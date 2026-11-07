@@ -5,7 +5,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 from config import ADMIN_IDS
 from utils.logger import get_logger
-from handlers.autoreply import load_replies
+from handlers.autoreply import load_replies, _ACTIVE_PENDING_REPLIES
 
 logger = get_logger(__name__)
 
@@ -79,11 +79,6 @@ async def business_message_handler(update: Update, context: ContextTypes.DEFAULT
     if message.from_user and message.from_user.is_bot:
         return
 
-    text = message.text or message.caption or ""
-    text_lower = text.lower().strip()
-    # is_media = True for stickers, photos without text/caption, etc.
-    is_media = not (message.text or message.caption)
-
     # ── Resolve which admin owns this connection ─────────────────────────────
     # 1. Try in-memory map (fastest, populated when connection event fires)
     conn_map: dict = context.bot_data.get(_CONN_MAP_KEY, {})
@@ -113,6 +108,34 @@ async def business_message_handler(update: Update, context: ContextTypes.DEFAULT
         logger.error("No admin_id available to handle business message.")
         return
 
+    # Skip messages sent by the business account owner (would cause "Messages must not be sent to self")
+    if message.from_user and message.from_user.id == admin_id:
+        logger.debug("Skipping business message from the account owner (admin_id=%s).", admin_id)
+        return
+
+    text = message.text or message.caption or ""
+    text_lower = text.lower().strip()
+    # is_media = True for stickers, photos without text/caption, etc.
+    is_media = not (message.text or message.caption)
+
+    # Save any incoming user photos/documents to data/<user_id>/
+    if message.from_user:
+        u_id = message.from_user.id
+        if getattr(message, "photo", None):
+            try:
+                from utils.variables import save_user_media
+                photo = message.photo[-1]
+                await save_user_media(context.bot, u_id, photo.file_id, "photo")
+            except Exception as e:
+                logger.error("Failed to save incoming business photo: %s", e)
+        elif getattr(message, "document", None):
+            try:
+                from utils.variables import save_user_media
+                doc = message.document
+                await save_user_media(context.bot, u_id, doc.file_id, "document", file_name=doc.file_name)
+            except Exception as e:
+                logger.error("Failed to save incoming business document: %s", e)
+
     replies = load_replies(admin_id)
 
     # -- 24h inactivity timeout for "first" rule --
@@ -130,6 +153,10 @@ async def business_message_handler(update: Update, context: ContextTypes.DEFAULT
         response = rule.get("response", "")
         mode = rule.get("mode", "contains")
 
+        # Periodic 'time' rules are scheduled by JobQueue and must NOT trigger on incoming business chat messages
+        if mode == "time":
+            continue
+
         matched = False
 
         if mode == "first":
@@ -138,13 +165,47 @@ async def business_message_handler(update: Update, context: ContextTypes.DEFAULT
             first_key = (admin_id_str, keyword)
             if first_key not in first_seen_set:
                 matched = True
-        elif not is_media:
+        elif is_media:
+            k_lower = keyword.lower()
+            if getattr(message, "photo", None) and k_lower in ("photo", "image", "media"):
+                matched = True
+            elif getattr(message, "document", None) and k_lower in ("document", "doc", "file", "media"):
+                matched = True
+            elif getattr(message, "video", None) and k_lower in ("video", "media"):
+                matched = True
+            elif getattr(message, "audio", None) and k_lower in ("audio", "music", "song", "voice", "media"):
+                matched = True
+            elif getattr(message, "sticker", None) and k_lower == "sticker":
+                matched = True
+        else:
+            k_lower = keyword.lower()
             if mode == "match":
-                matched = (text_lower == keyword.lower())
+                matched = (text_lower == k_lower)
             else:  # "contains"
-                matched = (keyword.lower() in text_lower)
+                matched = (k_lower in text_lower)
+            if not matched:
+                if getattr(message, "photo", None) and k_lower in ("photo", "image", "media"):
+                    matched = True
+                elif getattr(message, "document", None) and k_lower in ("document", "doc", "file", "media"):
+                    matched = True
+                elif getattr(message, "video", None) and k_lower in ("video", "media"):
+                    matched = True
+                elif getattr(message, "audio", None) and k_lower in ("audio", "music", "song", "voice", "media"):
+                    matched = True
 
         if matched:
+            active_key = (message.chat_id, admin_id_str, keyword)
+            if active_key in _ACTIVE_PENDING_REPLIES:
+                logger.debug(
+                    "Business delayed reply already pending for chat %s keyword %r — skipping duplicate activation.",
+                    message.chat_id, keyword
+                )
+                return
+
+            # Mark 'first' rule immediately upon activation to prevent concurrent duplicate sends
+            if mode == "first":
+                first_seen_set.add((admin_id_str, keyword))
+
             logger.info(
                 "Business auto-reply triggered: mode=%r keyword=%r (admin=%s) for user=%s chat_id=%s connection=%s",
                 mode,
@@ -155,27 +216,120 @@ async def business_message_handler(update: Update, context: ContextTypes.DEFAULT
                 message.business_connection_id,
             )
             try:
-                # Resolve $variables in the response template
-                from utils.variables import resolve_variables
-                resolved = resolve_variables(response, admin_id, message.from_user)
+                # Extract media and resolve caption
+                from utils.variables import extract_media_and_caption
+                from handlers.autoreply import send_media_or_text, _delayed_reply_callback
+                from telegram.constants import ChatAction
 
-                await context.bot.send_message(
-                    chat_id=message.from_user.id,
-                    text=resolved,
-                    business_connection_id=message.business_connection_id,
+                media_info, resolved_caption = extract_media_and_caption(
+                    response, admin_id, message.from_user, incoming_message=message
                 )
-                if mode == "first":
-                    first_seen_set.add((admin_id_str, keyword))
+
+                delay = rule.get("delay", 0)
+                if delay > 0 and mode != "time":
+                    _ACTIVE_PENDING_REPLIES.add(active_key)
+                    import asyncio
+                    if delay <= 5:
+                        action = ChatAction.TYPING
+                        if media_info:
+                            atype = media_info.get("type")
+                            if atype in ("photo", "image"):
+                                action = ChatAction.UPLOAD_PHOTO
+                            elif atype in ("document", "file", "doc"):
+                                action = ChatAction.UPLOAD_DOCUMENT
+                            elif atype == "video":
+                                action = ChatAction.UPLOAD_VIDEO
+                            elif atype in ("audio", "voice"):
+                                action = ChatAction.UPLOAD_VOICE
+                        try:
+                            await context.bot.send_chat_action(
+                                chat_id=message.from_user.id,
+                                action=action,
+                                business_connection_id=message.business_connection_id,
+                            )
+                        except Exception:
+                            pass
+                        await asyncio.sleep(delay)
+                        _ACTIVE_PENDING_REPLIES.discard(active_key)
+                        await send_media_or_text(
+                            bot=context.bot,
+                            chat_id=message.from_user.id,
+                            text=resolved_caption,
+                            media=media_info,
+                            business_connection_id=message.business_connection_id,
+                        )
+                    else:
+                        from handlers.autoreply import add_pending_delay
+                        delay_id = add_pending_delay(
+                            chat_id=message.from_user.id,
+                            text=resolved_caption,
+                            media=media_info,
+                            delay_seconds=delay,
+                            reply_to_message_id=None,
+                            business_connection_id=message.business_connection_id,
+                        )
+                        if context.job_queue:
+                            context.job_queue.run_once(
+                                _delayed_reply_callback,
+                                when=delay,
+                                chat_id=message.from_user.id,
+                                data={
+                                    "delay_id": delay_id,
+                                    "chat_id": message.from_user.id,
+                                    "text": resolved_caption,
+                                    "media": media_info,
+                                    "business_connection_id": message.business_connection_id,
+                                    "active_key": active_key,
+                                },
+                            )
+                        else:
+                            async def _bg_biz_delayed(c_id, conn_id, txt, med, sec, d_id, a_key):
+                                await asyncio.sleep(sec)
+                                _ACTIVE_PENDING_REPLIES.discard(a_key)
+                                from handlers.autoreply import remove_pending_delay
+                                remove_pending_delay(d_id)
+                                await send_media_or_text(
+                                    bot=context.bot,
+                                    chat_id=c_id,
+                                    text=txt,
+                                    media=med,
+                                    business_connection_id=conn_id,
+                                )
+                            asyncio.create_task(_bg_biz_delayed(
+                                message.from_user.id,
+                                message.business_connection_id,
+                                resolved_caption,
+                                media_info,
+                                delay,
+                                delay_id,
+                                active_key,
+                            ))
+                else:
+                    await send_media_or_text(
+                        bot=context.bot,
+                        chat_id=message.from_user.id,
+                        text=resolved_caption,
+                        media=media_info,
+                        business_connection_id=message.business_connection_id,
+                    )
                 logger.info("Business reply sent successfully.")
             except Exception as e:
-                logger.error(
-                    "Failed to send business reply (chat_id=%s, conn=%s): %s",
-                    message.from_user.id if message.from_user else "?",
-                    message.business_connection_id,
-                    e,
-                )
+                err_str = str(e)
+                if any(k in err_str for k in ("Business_peer_invalid", "bot was blocked", "not found", "to self", "Forbidden")):
+                    logger.warning(
+                        "Business reply skipped (chat_id=%s, conn=%s): %s",
+                        message.from_user.id if message.from_user else "?",
+                        message.business_connection_id,
+                        e,
+                    )
+                else:
+                    logger.error(
+                        "Failed to send business reply (chat_id=%s, conn=%s): %s",
+                        message.from_user.id if message.from_user else "?",
+                        message.business_connection_id,
+                        e,
+                    )
             return
 
     # No keyword matched — ignore silently in secretary mode
     logger.debug("Ignored business message without matching keywords: %s", text)
-

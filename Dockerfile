@@ -12,5 +12,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy the rest of the bot's code into the container
 COPY . .
 
+# Stop signal for graceful container termination
+STOPSIGNAL SIGTERM
+
 # Command to run the bot
 CMD ["python", "-u", "bot.py"]

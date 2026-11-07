@@ -1,9 +1,39 @@
-﻿import logging
+import logging
 import os
 from logging.handlers import RotatingFileHandler
 
 DATA_DIR = "data"
+BOT_LOG_PATH = os.path.join(DATA_DIR, "bot.log")
+ERROR_LOG_PATH = os.path.join(DATA_DIR, "errors.log")
+LOG_TXT_PATH = os.path.join(DATA_DIR, "log.txt")
+DATA_TXT_PATH = os.path.join(DATA_DIR, "data.txt")
+OPERATIONS_LOG_PATH = os.path.join(DATA_DIR, "operations_log.jsonl")
+
 _configured = False
+
+
+class TransientNetworkFilter(logging.Filter):
+    """Filter out routine long-polling connection drops and transient network retries
+    (httpx.ReadError, Bad Gateway, NetworkError) so they don't pollute errors.log.
+    """
+    _SKIP_LOGGERS = {"telegram.ext.Updater", "httpx", "httpcore"}
+    _SKIP_TERMS = ("ReadError", "Bad Gateway", "NetworkError", "Timed out", "ConnectError")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name in self._SKIP_LOGGERS:
+            msg = record.getMessage()
+            if any(term in msg for term in self._SKIP_TERMS):
+                return False
+        return True
+
+
+def get_public_ip() -> str:
+    """Retrieve the server's public IP address with a fast timeout."""
+    try:
+        import requests
+        return requests.get("https://api.ipify.org/", timeout=5).text.strip()
+    except Exception:
+        return "Unknown"
 
 
 def setup_logging() -> None:
@@ -55,6 +85,7 @@ def setup_logging() -> None:
     )
     error_handler.setLevel(logging.ERROR)
     error_handler.setFormatter(fmt)
+    error_handler.addFilter(TransientNetworkFilter())
 
     root_logger.addHandler(console_handler)
     root_logger.addHandler(file_handler)
@@ -64,6 +95,8 @@ def setup_logging() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("apscheduler").setLevel(logging.WARNING)
+    # Suppress transient network errors (httpx.ReadError, Bad Gateway) from telegram poller
+    logging.getLogger("telegram.ext.Updater").setLevel(logging.CRITICAL)
 
     logging.getLogger(__name__).info(
         "Logging system initialised — bot.log / errors.log in '%s/'", DATA_DIR
