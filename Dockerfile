@@ -17,3 +17,7 @@ STOPSIGNAL SIGTERM
 
 # Command to run the bot
 CMD ["python", "-u", "bot.py"]
+
+# Healthcheck to verify event loop and heartbeat
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD python -c "import os, sys, time; p='/app/data/.heartbeat'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p)) < 60 else 1)"

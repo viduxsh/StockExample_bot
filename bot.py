@@ -3,8 +3,9 @@ import sys
 import json
 import signal
 import asyncio
+import time
 from datetime import datetime
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update
 from telegram.ext import (
     ApplicationBuilder, 
     CommandHandler, 
@@ -19,27 +20,30 @@ from telegram.ext import (
     PicklePersistence,
 )
 
-from config import BOT_TOKEN, ADMIN_IDS
+from config import BOT_TOKEN, ADMIN_IDS, update_telegram_profile_description
 from handlers.basic import (
-    start_command, help_command, format_command, album_command, 
-    dynamic_file_command, echo_text, handle_media
+    start_command, menu_command, help_command, format_command, album_command, 
+    dynamic_file_command, handle_media, menu_callback,
 )
 from handlers.conversation import feedback_conv_handler
 from handlers.inline import inline_query_handler
 from handlers.payment import buy_command, precheckout_callback, successful_payment_callback
 from handlers.admin import (
     stats_command, error_handler, restart_command, shutdown_command,
-    admin_log_callback, log_command, ip_command, users_command
+    admin_log_callback, log_command, ip_command, users_command,
+    config_command, broadcast_command,
 )
 from handlers.autoreply import (
     handle_autoreply,
+    track_time_autoreply_activity,
     setreply_command, delreply_command, listreplies_command,
     setvar_command, listvar_command, deletevar_command,
     resetfirst_command,
+    resetfirst_all_callback,
     init_scheduled_autoreplies,
     init_pending_delayed_replies,
 )
-from handlers.business import business_connection_handler, business_message_handler
+from handlers.business import business_connection_handler, business_message_handler, secretary_command
 from utils.time_parser import parse_time_formula, format_time_formula
 
 
@@ -59,6 +63,30 @@ application: Application | None = None
 # Global state for shutdown/restart tracking
 IS_RESTARTING = False
 _shutdown_signal_name = None
+
+# Background tasks (e.g. Docker healthcheck heartbeat loop)
+_background_tasks: list[asyncio.Task] = []
+
+
+def _touch_heartbeat() -> None:
+    """Update data/.heartbeat timestamp for Docker HEALTHCHECK."""
+    hb_path = os.path.join(DATA_DIR, ".heartbeat")
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(hb_path, "w", encoding="utf-8") as f:
+            f.write(str(int(time.time())))
+    except Exception as e:
+        logger.debug("Heartbeat write error: %s", e)
+
+
+async def _heartbeat_loop() -> None:
+    """Update data/.heartbeat every 15 seconds for Docker HEALTHCHECK."""
+    try:
+        while True:
+            _touch_heartbeat()
+            await asyncio.sleep(15)
+    except asyncio.CancelledError:
+        return
 
 def stop_bot(restart: bool = False, reason: str = ""):
     """Request a clean stop or restart of the bot."""
@@ -255,6 +283,19 @@ async def log_update(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def post_init(application: Application):
     """Actions performed on bot startup: sync remote media, record in log.txt, and notify admins."""
+    try:
+        await update_telegram_profile_description(application.bot)
+        logger.info("Bot profile description synchronized with configured metadata.")
+    except Exception as e:
+        logger.warning("Unable to synchronize bot profile description: %s", e)
+
+    # Synchronize contextual Telegram command menus per role (user, secretary, admin)
+    try:
+        from utils.menus import sync_bot_commands
+        await sync_bot_commands(application.bot)
+    except Exception as e:
+        logger.warning("Unable to sync contextual bot commands: %s", e)
+
     ip_text = get_public_ip()
     logger.info("Bot started successfully. Public IP: %s", ip_text)
 
@@ -285,8 +326,22 @@ async def post_init(application: Application):
         except Exception as e:
             logger.error(f"Error sending message to {admin_id}: {e}")
 
+    # Start Docker healthcheck heartbeat loop immediately
+    _touch_heartbeat()
+    _background_tasks.clear()
+    _background_tasks.append(asyncio.create_task(_heartbeat_loop()))
+
+
 async def post_stop(application: Application):
     """Actions performed on bot shutdown: record in log.txt and notify admins."""
+    # Cancel background loops cleanly before shutdown
+    for task in _background_tasks:
+        if not task.done():
+            task.cancel()
+    if _background_tasks:
+        await asyncio.gather(*_background_tasks, return_exceptions=True)
+        _background_tasks.clear()
+
     ip_text = get_public_ip()
     reason = _shutdown_signal_name or ("restart" if IS_RESTARTING else "shutdown")
     logger.info("Bot stopped (%s). Public IP: %s", reason, ip_text)
@@ -372,7 +427,9 @@ if __name__ == '__main__':
 
     # Basic Command handlers
     application.add_handler(CommandHandler("start", start_command))
+    application.add_handler(CommandHandler("menu", menu_command))
     application.add_handler(CommandHandler("help", help_command))
+    application.add_handler(CallbackQueryHandler(menu_callback, pattern=r"^menu_"))
     application.add_handler(CommandHandler("format", format_command))
     application.add_handler(CommandHandler("album", album_command))
     application.add_handler(CommandHandler("dynamic", dynamic_file_command))
@@ -389,6 +446,9 @@ if __name__ == '__main__':
     application.add_handler(CommandHandler("users", users_command))
     application.add_handler(CommandHandler("restart", restart_command))
     application.add_handler(CommandHandler("shutdown", shutdown_command))
+    application.add_handler(CommandHandler("config", config_command))
+    application.add_handler(CommandHandler("broadcast", broadcast_command))
+    application.add_handler(CommandHandler("secretary", secretary_command))
     application.add_handler(CommandHandler("setreply", setreply_command))
     application.add_handler(CommandHandler("delreply", delreply_command))
     application.add_handler(CommandHandler("listreplies", listreplies_command))
@@ -396,12 +456,19 @@ if __name__ == '__main__':
     application.add_handler(CommandHandler("listvar", listvar_command))
     application.add_handler(CommandHandler("deletevar", deletevar_command))
     application.add_handler(CommandHandler("resetfirst", resetfirst_command))
+    application.add_handler(CallbackQueryHandler(resetfirst_all_callback, pattern=r"^autoreply_resetfirst_all$"))
 
     # Conversation handler (Feedback)
     application.add_handler(feedback_conv_handler)
     
     # Inline Query Handler
     application.add_handler(InlineQueryHandler(inline_query_handler))
+
+    # Reset periodic inactivity timers on every incoming chat message.
+    application.add_handler(
+        MessageHandler(filters.ALL, track_time_autoreply_activity),
+        group=-1,
+    )
     
     # Payment Handlers
     # Activate payments on BotFather

@@ -12,3 +12,10 @@ services:
       - .env
     volumes:
       - ./data:/app/data
+      - ./.env:/app/.env
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; p='/app/data/.heartbeat'; sys.exit(0 if os.path.exists(p) and (time.time() - os.path.getmtime(p)) < 60 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

@@ -154,7 +154,26 @@ def resolve_variables(text: str, admin_id: int, user) -> str:
 
 MEDIA_KEYWORDS = {
     "media", "photo", "image", "file", "document", "doc",
-    "video", "audio", "voice", "animation", "sticker"
+    "video", "audio", "voice", "animation", "sticker",
+    "foto", "immagine", "documento", "filmato", "musica", "canzone", "adesivo", "voce"
+}
+
+MEDIA_FAMILY_ALIASES = {
+    "photo": ("photo", "foto", "image", "immagine", "media"),
+    "foto": ("photo", "foto", "image", "immagine", "media"),
+    "image": ("photo", "foto", "image", "immagine", "media"),
+    "immagine": ("photo", "foto", "image", "immagine", "media"),
+    "document": ("document", "documento", "doc", "file", "media"),
+    "documento": ("document", "documento", "doc", "file", "media"),
+    "doc": ("document", "documento", "doc", "file", "media"),
+    "file": ("file", "document", "documento", "doc", "media"),
+    "video": ("video", "filmato", "media"),
+    "filmato": ("video", "filmato", "media"),
+    "audio": ("audio", "voice", "musica", "canzone", "voce", "media"),
+    "voice": ("voice", "audio", "voce", "musica", "media"),
+    "animation": ("animation", "gif", "media"),
+    "sticker": ("sticker", "adesivo"),
+    "media": ("media", "photo", "foto", "image", "file", "document", "video", "audio"),
 }
 
 MEDIA_EXTENSIONS = {
@@ -212,9 +231,9 @@ def parse_media_value(val: str) -> tuple[str, str] | None:
       - Prefix: 'photo:<source>', 'doc:<source>', 'document:<source>', 'file:<source>',
                 'video:<source>', 'audio:<source>', 'voice:<source>', 'animation:<source>',
                 'sticker:<source>'
-      - Local files: existing filesystem path with media extensions
+      - Local files: existing filesystem path with media extensions (or located in data/)
       - HTTP/HTTPS URLs: with media extensions
-      - Telegram file IDs: strings starting with AgAC (photo) or BQAC/BAAC (doc/video)
+      - Telegram file IDs: strings of length >= 15 matching base64/url-safe chars
     """
     if not isinstance(val, str):
         return None
@@ -222,19 +241,38 @@ def parse_media_value(val: str) -> tuple[str, str] | None:
     if not val:
         return None
 
+    # Handle combined local_path#file_id or local_path|file_id
+    if "#" in val and not val.startswith("http"):
+        parts = val.split("#", 1)
+        if os.path.isfile(parts[0]):
+            val = parts[0]
+        elif len(parts[1]) >= 15:
+            val = parts[1]
+    elif "|" in val and not val.startswith("http"):
+        parts = val.split("|", 1)
+        if os.path.isfile(parts[0]):
+            val = parts[0]
+        elif len(parts[1]) >= 15:
+            val = parts[1]
+
     # 1. Explicit prefix: photo:..., doc:..., document:..., file:..., video:..., audio:...
     prefixes = {
         "photo:": "photo",
         "image:": "photo",
+        "foto:": "photo",
+        "immagine:": "photo",
         "doc:": "document",
         "document:": "document",
+        "documento:": "document",
         "file:": "document",
         "video:": "video",
+        "filmato:": "video",
         "audio:": "audio",
         "voice:": "voice",
         "animation:": "animation",
         "gif:": "animation",
         "sticker:": "sticker",
+        "adesivo:": "sticker",
     }
     for prefix, mtype in prefixes.items():
         if val.lower().startswith(prefix):
@@ -242,13 +280,32 @@ def parse_media_value(val: str) -> tuple[str, str] | None:
             if source:
                 return (mtype, source)
 
-    # 2. Local filesystem file
+    # 2. Local filesystem file (or resolvable within DATA_DIR)
+    resolved_path = None
     if os.path.isfile(val):
-        ext = os.path.splitext(val)[1].lower()
+        resolved_path = val
+    else:
+        # Try finding in DATA_DIR
+        candidate1 = os.path.join(DATA_DIR, val).replace("\\", "/")
+        if os.path.isfile(candidate1):
+            resolved_path = candidate1
+        elif val.startswith(("data/", "data\\")):
+            candidate2 = os.path.join(DATA_DIR, val[5:]).replace("\\", "/")
+            if os.path.isfile(candidate2):
+                resolved_path = candidate2
+        if not resolved_path:
+            base = os.path.basename(val)
+            for root, _, files in os.walk(DATA_DIR):
+                if base in files:
+                    resolved_path = os.path.join(root, base).replace("\\", "/")
+                    break
+
+    if resolved_path and os.path.isfile(resolved_path):
+        ext = os.path.splitext(resolved_path)[1].lower()
         for mtype, exts in MEDIA_EXTENSIONS.items():
             if ext in exts:
-                return (mtype, val)
-        return ("document", val)
+                return (mtype, resolved_path)
+        return ("document", resolved_path)
 
     # 3. HTTP / HTTPS URL
     if val.startswith(("http://", "https://")):
@@ -261,12 +318,23 @@ def parse_media_value(val: str) -> tuple[str, str] | None:
         # are plain links / text variables, NOT media attachments.
         return None
 
-    # 4. Raw Telegram File IDs
-    if len(val) >= 20 and not re.search(r"\s", val):
+    # 4. Known media file extension even if file is missing locally (e.g. Docker path or remote backup)
+    path_without_query = val.split("?")[0].lower()
+    ext = os.path.splitext(path_without_query)[1]
+    if ext:
+        for mtype, exts in MEDIA_EXTENSIONS.items():
+            if ext in exts:
+                return (mtype, val)
+
+    # 5. Raw Telegram File IDs
+    # Telegram file_ids are alphanumeric strings with - and _, typically >= 15 chars, without whitespace or slashes
+    if len(val) >= 15 and re.match(r"^[A-Za-z0-9_-]+$", val):
         if val.startswith("AgAC"):
             return ("photo", val)
         elif val.startswith(("BQAC", "BAAC")):
             return ("document", val)
+        # Default raw Telegram file_id to photo
+        return ("photo", val)
 
     return None
 
@@ -288,8 +356,9 @@ def extract_media_and_caption(
     If no media is found:
       - Returns (None, resolve_variables(template, admin_id, user)).
     """
+    template = (template or "").replace("\\n", "\n")
     if not template or ("$" not in template and "{" not in template):
-        return None, resolve_variables(template or "", admin_id, user)
+        return None, resolve_variables(template, admin_id, user)
 
     custom_vars = get_vars(admin_id)
     custom_vars_lower = {k.lower(): v for k, v in custom_vars.items()}
@@ -341,8 +410,46 @@ def extract_media_and_caption(
                     target_var_name = var_name
                     break
 
-            # If no incoming media, check if admin configured a custom variable with this name
+            # If no incoming media, check if admin configured a custom variable with this name or alias
             val_to_check = custom_vars.get(var_name) or custom_vars_lower.get(v_lower)
+
+            # Check family aliases (e.g. photo -> foto, image, media)
+            if not val_to_check and v_lower in MEDIA_FAMILY_ALIASES:
+                for alias in MEDIA_FAMILY_ALIASES[v_lower]:
+                    candidate = custom_vars.get(alias) or custom_vars_lower.get(alias)
+                    if candidate:
+                        cand_parsed = parse_media_value(candidate)
+                        if cand_parsed:
+                            val_to_check = candidate
+                            break
+
+            # Fallback across all admin custom variables for any matching media
+            if not val_to_check:
+                for c_k, c_v in custom_vars.items():
+                    cand_parsed = parse_media_value(c_v)
+                    if cand_parsed:
+                        cand_type = cand_parsed[0]
+                        if v_lower in ("media", "all") or cand_type == v_lower or (v_lower in ("photo", "foto", "image") and cand_type == "photo"):
+                            val_to_check = c_v
+                            break
+
+            # Global fallback across all admins
+            if not val_to_check:
+                for a_vars in _load_vars().values():
+                    if isinstance(a_vars, dict):
+                        for alias in MEDIA_FAMILY_ALIASES.get(v_lower, (v_lower,)):
+                            if alias in a_vars or alias.lower() in [k.lower() for k in a_vars]:
+                                for k, v in a_vars.items():
+                                    if k.lower() == alias.lower():
+                                        cand_parsed = parse_media_value(v)
+                                        if cand_parsed:
+                                            val_to_check = v
+                                            break
+                                if val_to_check:
+                                    break
+                    if val_to_check:
+                        break
+
             if val_to_check:
                 parsed = parse_media_value(val_to_check)
                 if parsed:
@@ -449,8 +556,8 @@ async def save_user_media(
 
         local_path = os.path.join(user_dir, clean_name).replace("\\", "/")
         await tg_file.download_to_drive(custom_path=local_path)
-        logger.info("Saved %s for user %s to: %s", media_type, user_id, local_path)
-        return local_path
+        logger.info("Saved %s for user %s to: %s (file_id=%s)", media_type, user_id, local_path, file_id)
+        return f"{local_path}#{file_id}"
     except Exception as e:
         logger.error("Failed to download media %s for user %s: %s", file_id, user_id, e)
         return f"{media_type}:{file_id}"
