@@ -11,10 +11,9 @@ from config import (
     get_config,
     get_secretary_allowed_users,
 )
-from utils.logger import get_logger, get_public_ip
+from utils.logger import DATA_DIR, get_logger, get_public_ip
 
 logger = get_logger(__name__)
-DATA_DIR = "data"
 
 
 def get_known_user_ids(exclude_admins: bool = True) -> set[int]:
@@ -381,42 +380,6 @@ async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     text = f"👥 <b>Registered Users ({count}):</b>\n\n{preview}{extra}"
     await update.effective_message.reply_html(text)
-
-
-async def restart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin command to restart the bot cleanly."""
-    user_id = update.effective_user.id
-    if user_id not in ADMIN_IDS:
-        await update.message.reply_text("You are not authorized to use this command.")
-        return
-
-    await update.message.reply_text(
-        "🔄 *Bot restart in progress...*\nSaving state and restarting. You'll be notified as soon as the bot is back online.",
-        parse_mode="Markdown",
-    )
-    logger.info("Admin %s initiated bot restart via /restart", user_id)
-
-    # Local import to prevent circular dependency
-    from bot import stop_bot
-    stop_bot(restart=True, reason=f"ADMIN /restart by {user_id}")
-
-
-async def shutdown_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin command to shut down the bot cleanly."""
-    user_id = update.effective_user.id
-    if user_id not in ADMIN_IDS:
-        await update.message.reply_text("You are not authorized to use this command.")
-        return
-
-    await update.message.reply_text(
-        "🛑 *Bot shutdown in progress...*\nSaving state and cleanly closing all connections.",
-        parse_mode="Markdown",
-    )
-    logger.info("Admin %s initiated bot shutdown via /shutdown", user_id)
-
-    # Local import to prevent circular dependency
-    from bot import stop_bot
-    stop_bot(restart=False, reason=f"ADMIN /shutdown by {user_id}")
 
 
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE):

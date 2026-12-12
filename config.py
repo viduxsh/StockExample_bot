@@ -1,5 +1,6 @@
 import os
 import re
+import json
 from dotenv import load_dotenv, dotenv_values
 from utils.logger import get_logger
 
@@ -10,7 +11,7 @@ _ENV_FILE = os.path.abspath(os.path.join(os.path.dirname(__file__), ".env"))
 _env_mtime: float | None = os.path.getmtime(_ENV_FILE) if os.path.exists(_ENV_FILE) else None
 
 # Load environment variables from .env file
-load_dotenv(_ENV_FILE)
+load_dotenv(_ENV_FILE, override=True)
 
 # Read the bot token
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -115,18 +116,15 @@ def update_env_file(filepath: str, key: str, value: str) -> None:
     """Safely update or append a key=value pair directly into a .env file (in-place)."""
     lines = []
     if os.path.exists(filepath):
-        try:
-            with open(filepath, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-        except Exception as e:
-            logger.warning("Could not read %s for update: %s", filepath, e)
+        with open(filepath, "r", encoding="utf-8") as f:
+            lines = f.readlines()
 
     found = False
-    new_line = f"{key}={value}\n"
+    new_line = f"{key}={json.dumps(value, ensure_ascii=False)}\n"
     new_lines = []
     for line in lines:
         stripped = line.strip()
-        if stripped.startswith(f"{key}=") or line.startswith(f"{key}="):
+        if "=" in stripped and stripped.partition("=")[0].strip() == key:
             new_lines.append(new_line)
             found = True
         else:
@@ -144,16 +142,15 @@ def update_env_file(filepath: str, key: str, value: str) -> None:
 def set_config(key: str, value: str) -> None:
     """Update configuration in memory, in os.environ, and persist it directly to .env."""
     global _env_mtime
+    if key not in EDITABLE_CONFIG:
+        raise KeyError(f"Configuration key is not editable: {key}")
     norm_value = _normalize_config_value(key, value)
+    norm_value = norm_value.replace("\r\n", "\n").replace("\r", "\n").replace("\n", r"\n")
+    update_env_file(_ENV_FILE, key, norm_value)
     _config[key] = norm_value
     os.environ[key] = norm_value
-    try:
-        update_env_file(_ENV_FILE, key, norm_value)
-        if os.path.exists(_ENV_FILE):
-            _env_mtime = os.path.getmtime(_ENV_FILE)
-        logger.info("Configuration updated and saved to %s: %s = %s", _ENV_FILE, key, norm_value[:80])
-    except Exception as e:
-        logger.error("Error writing .env file %s for %s: %s", _ENV_FILE, key, e)
+    _env_mtime = os.path.getmtime(_ENV_FILE)
+    logger.info("Configuration updated and saved to %s: %s", _ENV_FILE, key)
 
 
 def format_description_with_version(description: str, version: str) -> str:

@@ -54,10 +54,11 @@ Available media variables:
 - `/users` — List registered users from `data/data.txt`.
 - `/config` — Inspect and edit `.env` metadata and settings live.
 - `/secretary` — Manage personal pause state (`/secretary pause`) and, for admins, the global toggle and allowed users (`/secretary toggle`, `/secretary add <id>`, `/secretary del <id>`).
-- `/broadcast`, `/restart`, and `/shutdown` — Announcements and clean lifecycle management.
+- `/broadcast` — Announcements.
 
 ### 🛡️ Reliability & Architecture
 - State persistence with `PicklePersistence` (`data/bot_persistence`).
+- Persistent files are resolved relative to the project and stored in the mounted `data/` directory, independent of the shell's current directory.
 - JSON persistence for auto-replies (`autoreplies.json`), first-seen tracking (`first_seen.json`), pending delays (`pending_delays.json`), variables (`variables.json`), secretary pause state (`secretary_state.json`), and business connections (`business_connections.json`).
 - Automatic synchronization of Telegram profile short/extended descriptions (`setMyShortDescription` / `setMyDescription`).
 - Graceful handling of `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT`, and `SIGABRT`.
@@ -71,7 +72,7 @@ Available media variables:
 | Target | Level | File | Rotation / Retention | Description |
 |---|:---:|---|:---:|---|
 | Console / Docker | `INFO+` | stdout | Managed by Docker | Output via `docker compose logs -f` |
-| Operational Log | `INFO+` | `data/bot.log` | 5 MB × 3 backups | Commands, events, and startup/shutdown |
+| Operational Log | `INFO+` | `data/bot.log` | 5 MB × 3 backups | Commands, events, and startup/stop |
 | Error Log | `ERROR+` | `data/errors.log` | 2 MB × 3 backups | Exceptions and stack traces |
 | Historical Log | - | `data/log.txt` | Append-only | User events and server status |
 | Users Database | - | `data/data.txt` | Unique records | Registered users list |
@@ -143,6 +144,8 @@ SECRETARY_ENABLED=true
 | `SECRETARY_ALLOWED_USERS` | Comma-separated Telegram IDs authorized for secretary mode; editable via `/config`, `/secretary add`, or `/secretary del` |
 | `SECRETARY_ENABLED` | Enable or disable secretary mode globally (`true`/`false`); editable via `/config` or `/secretary toggle` |
 
+`BOT_TOKEN`, `ADMIN_IDS`, and `PAYMENT_PROVIDER_TOKEN` are sensitive/startup settings: edit them directly in `.env` and restart the bot. The inline **Settings (.env)** button in the admin section opens the live editor for bot metadata and secretary settings; successful changes are written to `.env` before being applied in memory.
+
 ---
 
 ## 🤖 Telegram Commands
@@ -161,7 +164,7 @@ SECRETARY_ENABLED=true
 ### Secretary & Admin
 - `/secretary`, `/setreply`, `/delreply`, `/listreplies`, `/setvar`, `/listvar`, `/deletevar`, `/resetfirst`
 - `/stats`, `/log`, `/getlog`, `/ip`, `/users` (Admin only)
-- `/config`, `/broadcast`, `/restart`, `/shutdown` (Admin only)
+- `/config`, `/broadcast` (Admin only)
 
 ---
 
@@ -187,6 +190,8 @@ docker compose down
 ```bash
 docker kill -s SIGHUP stockexamplebot_container
 ```
+
+`SIGHUP` flushes persisted bot state before replacing the process; `.env` is reloaded on startup, including values changed outside the running bot. Container restarts are handled by Docker's `restart: unless-stopped` policy.
 
 > [!NOTE]
 > `data/` and `.env` are mounted as persistent volumes. Updates and rebuilds preserve state, rules, timers, and registered users.

@@ -2,7 +2,7 @@ import logging
 import os
 from logging.handlers import RotatingFileHandler
 
-DATA_DIR = "data"
+DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 BOT_LOG_PATH = os.path.join(DATA_DIR, "bot.log")
 ERROR_LOG_PATH = os.path.join(DATA_DIR, "errors.log")
 LOG_TXT_PATH = os.path.join(DATA_DIR, "log.txt")

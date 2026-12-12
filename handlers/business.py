@@ -12,7 +12,7 @@ from config import (
     get_config,
     set_config,
 )
-from utils.logger import get_logger
+from utils.logger import DATA_DIR, get_logger
 from handlers.autoreply import (
     load_replies,
     record_time_autoreply_activity,
@@ -24,7 +24,6 @@ from handlers.autoreply import (
 
 logger = get_logger(__name__)
 
-DATA_DIR = "data"
 # Key used in bot_data to persist the connection_id → admin_id mapping (in-memory)
 _CONN_MAP_KEY = "business_connections"
 # Backup file for conn_map — survives bot restarts reliably

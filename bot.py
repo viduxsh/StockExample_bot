@@ -29,7 +29,7 @@ from handlers.conversation import feedback_conv_handler
 from handlers.inline import inline_query_handler
 from handlers.payment import buy_command, precheckout_callback, successful_payment_callback
 from handlers.admin import (
-    stats_command, error_handler, restart_command, shutdown_command,
+    stats_command, error_handler,
     admin_log_callback, log_command, ip_command, users_command,
     config_command, broadcast_command,
 )
@@ -47,22 +47,21 @@ from handlers.business import business_connection_handler, business_message_hand
 from utils.time_parser import parse_time_formula, format_time_formula
 
 
-from utils.logger import setup_logging, get_logger, get_public_ip
+from utils.logger import DATA_DIR, setup_logging, get_logger, get_public_ip
 
 # Initialise file + console logging (must happen before any handler imports log)
 setup_logging()
 logger = get_logger(__name__)
 
 # Ensure data directory exists for saving files
-DATA_DIR = "data"
 os.makedirs(DATA_DIR, exist_ok=True)
 
-# Application reference for shutdown/restart helpers
+# Application reference for stop/restart helpers
 application: Application | None = None
 
-# Global state for shutdown/restart tracking
+# Global state for stop/restart tracking
 IS_RESTARTING = False
-_shutdown_signal_name = None
+_stop_signal_name = None
 
 # Background tasks (e.g. Docker healthcheck heartbeat loop)
 _background_tasks: list[asyncio.Task] = []
@@ -90,19 +89,19 @@ async def _heartbeat_loop() -> None:
 
 def stop_bot(restart: bool = False, reason: str = ""):
     """Request a clean stop or restart of the bot."""
-    global IS_RESTARTING, _shutdown_signal_name
+    global IS_RESTARTING, _stop_signal_name
     IS_RESTARTING = restart
     if reason:
-        _shutdown_signal_name = reason
+        _stop_signal_name = reason
     elif restart:
-        _shutdown_signal_name = "RESTART"
+        _stop_signal_name = "RESTART"
     else:
-        _shutdown_signal_name = "SHUTDOWN"
+        _stop_signal_name = "stop"
 
     logger.info(
         "Stop requested (restart=%s, reason=%s). Signaling bot to stop...",
         restart,
-        _shutdown_signal_name,
+        _stop_signal_name,
     )
 
     def _do_stop():
@@ -137,26 +136,26 @@ for _sig_name in ("SIGABRT", "SIGQUIT", "SIGHUP"):
 
 
 def setup_signal_handlers(app: Application):
-    """Wrap internal signal handler to log signal details and manage restart vs shutdown."""
+    """Wrap internal signal handler to log signal details and manage restart vs stop."""
     orig_handler = getattr(app, "_signal_handler", None)
     if callable(orig_handler):
         def _wrapped_signal_handler(signum, *args, **kwargs):
-            global _shutdown_signal_name, IS_RESTARTING
+            global _stop_signal_name, IS_RESTARTING
             try:
                 sig_obj = signal.Signals(signum)
                 sig_name = sig_obj.name
             except Exception:
                 sig_name = f"Signal-{signum}"
 
-            if not _shutdown_signal_name:
-                _shutdown_signal_name = sig_name
+            if not _stop_signal_name:
+                _stop_signal_name = sig_name
 
             # SIGHUP is conventionally used for reload/restart
             is_restart = (sig_name == "SIGHUP")
             if is_restart:
                 IS_RESTARTING = True
 
-            action_desc = "restart" if is_restart else "shutdown"
+            action_desc = "restart" if is_restart else "stop"
             logger.info(
                 "🛑 Received system signal %s (%s). Initiating graceful %s...",
                 sig_name,
@@ -333,8 +332,8 @@ async def post_init(application: Application):
 
 
 async def post_stop(application: Application):
-    """Actions performed on bot shutdown: record in log.txt and notify admins."""
-    # Cancel background loops cleanly before shutdown
+    """Actions performed on bot stop: record in log.txt and notify admins."""
+    # Cancel background loops cleanly before stop
     for task in _background_tasks:
         if not task.done():
             task.cancel()
@@ -342,16 +341,23 @@ async def post_stop(application: Application):
         await asyncio.gather(*_background_tasks, return_exceptions=True)
         _background_tasks.clear()
 
+    try:
+        if application.persistence:
+            await application.persistence.flush()
+            logger.info("Persistence data flushed successfully on stop.")
+    except Exception:
+        logger.exception("Could not flush persistence data during stop.")
+
     ip_text = get_public_ip()
-    reason = _shutdown_signal_name or ("restart" if IS_RESTARTING else "shutdown")
+    reason = _stop_signal_name or ("restart" if IS_RESTARTING else "stop")
     logger.info("Bot stopped (%s). Public IP: %s", reason, ip_text)
 
-    # Record shutdown in log.txt (like mytestbot)
+    # Record stop in log.txt (like mytestbot)
     try:
         with open(os.path.join(DATA_DIR, "log.txt"), "a", encoding="utf-8") as f:
             f.write(f"Server| Offline ({reason}) | date:{datetime.now()} - IP: {ip_text}\n")
     except Exception as e:
-        logger.warning("Unable to write shutdown log to log.txt: %s", e)
+        logger.warning("Unable to write stop log to log.txt: %s", e)
 
     if IS_RESTARTING:
         icon, label = "🔄", f"Bot restarting ({reason})"
@@ -365,11 +371,6 @@ async def post_stop(application: Application):
             await application.bot.send_message(chat_id=admin_id, text=msg, parse_mode="HTML")
         except Exception as e:
             logger.error(f"Error sending message to {admin_id}: {e}")
-
-async def post_shutdown(application: Application):
-    """Post-shutdown cleanup tasks after all connections are closed."""
-    logger.info("Bot shutdown sequence complete. All connections closed cleanly.")
-
 
 # --- JOB QUEUE EXAMPLES ---
 async def set_timer(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -418,7 +419,6 @@ if __name__ == '__main__':
         .pool_timeout(30)
         .post_init(post_init)
         .post_stop(post_stop)
-        .post_shutdown(post_shutdown)
         .build()
     )
 
@@ -444,8 +444,6 @@ if __name__ == '__main__':
     application.add_handler(CommandHandler("getlog", log_command))
     application.add_handler(CommandHandler("ip", ip_command))
     application.add_handler(CommandHandler("users", users_command))
-    application.add_handler(CommandHandler("restart", restart_command))
-    application.add_handler(CommandHandler("shutdown", shutdown_command))
     application.add_handler(CommandHandler("config", config_command))
     application.add_handler(CommandHandler("broadcast", broadcast_command))
     application.add_handler(CommandHandler("secretary", secretary_command))
@@ -493,7 +491,7 @@ if __name__ == '__main__':
     # Error handler
     application.add_error_handler(error_handler)
 
-    # Install custom signal tracking for graceful shutdown & restart
+    # Install custom signal tracking for graceful stop & restart
     setup_signal_handlers(application)
     logger.info(
         "Starting bot polling with stop_signals: %s",

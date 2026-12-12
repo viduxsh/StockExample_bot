@@ -7,7 +7,7 @@ from telegram import Update
 from telegram.constants import ChatAction
 from telegram.ext import ContextTypes, Application
 from config import ADMIN_IDS, is_secretary_authorized, get_secretary_allowed_users
-from utils.logger import get_logger
+from utils.logger import DATA_DIR, get_logger
 from utils.variables import (
     get_vars,
     set_var,
@@ -22,7 +22,6 @@ from utils.time_parser import parse_time_formula, format_time_formula
 
 logger = get_logger(__name__)
 
-DATA_DIR = "data"
 REPLIES_FILE = os.path.join(DATA_DIR, "autoreplies.json")
 DELAYS_FILE = os.path.join(DATA_DIR, "pending_delays.json")
 FIRST_SEEN_FILE = os.path.join(DATA_DIR, "first_seen.json")
@@ -1003,7 +1002,16 @@ async def handle_autoreply(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         from handlers.admin import _send_config_panel
 
         label, _ = EDITABLE_CONFIG.get(editing_key, (editing_key, ""))
-        set_config(editing_key, user_text)
+        try:
+            set_config(editing_key, user_text)
+        except (OSError, UnicodeError):
+            logger.exception("Could not persist configuration key %s to .env", editing_key)
+            await update.message.reply_text(
+                f"❌ Could not save <b>{label}</b> to .env. The current value was not changed.",
+                parse_mode="HTML",
+            )
+            await _send_config_panel(context, update.effective_chat.id)
+            return
         logger.info("Admin %s updated config %s to %r", user_id, editing_key, user_text[:80])
 
         if editing_key in ("BOT_NAME", "BOT_DESCRIPTION", "BOT_VERSION"):

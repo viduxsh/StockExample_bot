@@ -63,8 +63,6 @@ ADMIN_COMMANDS: list[BotCommand] = [
     BotCommand("listvar", "List custom variables"),
     BotCommand("deletevar", "Delete a custom variable"),
     BotCommand("resetfirst", "Reset first-message seen state"),
-    BotCommand("restart", "Restart the bot cleanly"),
-    BotCommand("shutdown", "Shut down the bot cleanly"),
 ]
 
 
@@ -149,7 +147,6 @@ def build_contextual_menu(user_id: int, section: str = "main", is_paused: bool =
             "<b>⚙️ System &amp; Broadcasts:</b>\n"
             "• <code>/config</code> — Edit <code>.env</code> configuration\n"
             "• <code>/broadcast &lt;msg&gt;</code> — Send a message to all users\n"
-            "• <code>/restart</code> / <code>/shutdown</code> — Bot lifecycle control"
         )
         kb = InlineKeyboardMarkup([
             [
@@ -252,7 +249,7 @@ def build_contextual_menu(user_id: int, section: str = "main", is_paused: bool =
             "──────────────────────\n"
             "Detected role: <b>🛡️ Administrator</b>\n"
             "Choose a section below:\n\n"
-            "• <b>🛡️ Admin</b>: statistics, logs, users, <code>.env</code> settings, broadcast, restart/shutdown.\n"
+            "• <b>🛡️ Admin</b>: statistics, logs, users, <code>.env</code> settings, broadcast, restart.\n"
             "• <b>💼 Secretary</b>: authorized users, auto-replies, variables/media, and Telegram Business status.\n"
             "• <b>👤 User</b>: public bot commands and demos."
         )
@@ -319,8 +316,6 @@ def build_contextual_help(user_id: int, bot_username: str) -> str:
     if role == "admin":
         sections.append(
             "\n<b>🛡️ Admin — Bot Control &amp; System:</b>\n"
-            "/restart — Restart the bot while preserving its state\n"
-            "/shutdown — Shut down the bot gracefully\n"
             "/config — View and edit bot configuration (.env fields)\n"
             "/broadcast &lt;msg&gt; — Send a message to all registered users\n"
             "/stats — General statistics with buttons to download logs\n"

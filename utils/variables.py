@@ -4,11 +4,10 @@ import os
 import re
 import time
 import urllib.request
-from utils.logger import get_logger
+from utils.logger import DATA_DIR, get_logger
 
 logger = get_logger(__name__)
 
-DATA_DIR = "data"
 VARS_FILE = os.path.join(DATA_DIR, "variables.json")
 
 
