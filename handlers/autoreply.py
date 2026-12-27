@@ -707,6 +707,19 @@ async def send_media_or_text(
             await bot.send_photo(chat_id=chat_id, photo=payload, **caption_kwargs)
         logger.info("Sent %s media reply to chat %s (caption length=%d)", m_type, chat_id, len(text or ""))
     except Exception as e:
+        err_lower = str(e).lower()
+        if any(tok in err_lower for tok in (
+            "peer_flood",
+            "flood",
+            "chat not found",
+            "peer_id_invalid",
+            "business_peer_usage_missing",
+            "business_peer_invalid",
+            "bot was blocked",
+            "forbidden",
+            "user is deactivated",
+        )):
+            raise
         logger.warning("Failed to send %s media reply to %s: %s. Falling back to text.", m_type, chat_id, e)
         if text:
             fb_kwargs = {"chat_id": chat_id, "text": text}
@@ -1557,6 +1570,14 @@ async def setreply_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             "📨 The message is sent to that chat after the interval, then repeats while the chat remains inactive.\n"
             f"♻️ <i>The job is automatically restored when the bot restarts.</i>"
         )
+        if interval_seconds > 86400:
+            extra_info += (
+                "\n\n⚠️ <b>Telegram Business limitation (&gt; 24h):</b> "
+                "In Secretary/Business mode, Telegram closes the reply window after ~24h of user inactivity "
+                "(<code>Business_peer_usage_missing</code> / <code>Peer_id_invalid</code>). "
+                "Use <code>time:24h</code> (or shorter, e.g. <code>time:12h</code>) for Business chats; "
+                "intervals longer than 1 day only work for users who started the bot directly."
+            )
     elif delay_seconds > 0:
         extra_info += (
             f"\n⏳ Delay after activation: <b>{delay_str}</b> ({delay_seconds}s)\n"
@@ -1631,7 +1652,7 @@ async def listreplies_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         response = rule.get("response", "?")
         delay_str = rule.get("delay_str", "")
         if mode == "time":
-            interval_str = rule.get("interval_str", format_time_formula(rule.get("interval", 86400)))
+            interval_str = format_time_formula(rule.get("interval", 86400))
             active_chats = len(rule.get("next_send_at", {}))
             grouped["time"].append((keyword, response, interval_str, active_chats))
         elif mode in grouped:

@@ -30,7 +30,7 @@ Available modes:
 - `contains` — Reply when the incoming message contains the keyword (default).
 - `match` — Reply only on an exact match.
 - `first` — Reply to a user's first message (evaluated with priority before `match`/`contains`; resets automatically after 24 hours of inactivity or manually via `/resetfirst`).
-- `time:<duration>` — Send a periodic inactivity message; e.g. `time:1d`, `time:12h`, `time:30m`, `time:1d2h30m`.
+- `time:<duration>` — Send a periodic inactivity message; e.g. `time:1d`, `time:12h`, `time:30m`, `time:1d2h30m` *(Note: in Telegram Business / Secretary mode, Telegram restricts follow-ups to ~24 hours after the user's last message; intervals `> 1d` will return `Business_peer_usage_missing` / `Peer_id_invalid` unless the user started the bot directly)*.
 
 Optional delays with `d, h, m, s` (e.g. `3s`, `1m`, `# delay:30s`):
 - Delays up to 5 seconds: `asyncio.sleep` with an interactive typing/upload chat action.
